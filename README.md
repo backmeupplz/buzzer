@@ -3,7 +3,7 @@
 Opens an apartment building's door from its intercom. The building calls a Twilio number when someone buzzes; Buzzer answers and plays the keypad tone (9) that opens the door.
 
 - **Unlock window:** open the door for 15 minutes, 2 hours, or any time you pick, and every buzz in that window opens it.
-- **Keywords:** otherwise the caller hears "Hello! Who is it?" and Twilio transcribes the answer. Saying one of your keywords ("Amazon", a password) opens the door. Anything else gets a second try, then a polite no.
+- **Keywords:** otherwise the caller hears "Hello! Who is it?" and Twilio transcribes the answer. Saying one of your keywords (a courier's company name, a password) opens the door. Anything else gets a second try, then a polite no.
 - **History:** every call, with what the caller said and why the door did or didn't open.
 
 The web UI is meant to be private: it listens on its own port and is published only on a Tailscale tailnet (a sidecar runs `tailscale serve`). The public port serves nothing but Twilio's webhooks and refuses any request without a valid `X-Twilio-Signature`.

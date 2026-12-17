@@ -12,12 +12,13 @@
 <style>
 :root {
   --bg: #f4f3ef; --panel: #ffffff; --ink: #161715; --muted: #5d605a; --line: #dddcd5; --soft: #ecebe6;
+  --edge: #878a83; /* control borders: at least 3:1 against panel, page and the open state */
   --go: #15803d; --go-ink: #ffffff; --go-soft: #e3f3e8; --go-text: #106433; --no: #b42318;
   --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 8px 24px rgb(0 0 0 / .05);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f100f; --panel: #181a18; --ink: #f1f2ee; --muted: #a3a69f; --line: #2c2f2b; --soft: #222521;
+    --bg: #0f100f; --panel: #181a18; --ink: #f1f2ee; --muted: #a3a69f; --line: #2c2f2b; --soft: #222521; --edge: #737771;
     --go: #34c26b; --go-ink: #04210f; --go-soft: #13301e; --go-text: #6be096; --no: #ff8a7a;
     --shadow: none;
   }
@@ -57,18 +58,18 @@ svg { display: block; }
 .status:not(.open) .countdown, .status:not(.open) .lock { display: none; }
 
 .btn {
-  height: 48px; padding: 0 18px; border-radius: 14px; border: 1px solid var(--line);
+  height: 48px; padding: 0 18px; border-radius: 14px; border: 1px solid var(--edge);
   background: var(--panel); font-weight: 500; transition: transform .08s, background .15s;
 }
 .btn:active { transform: scale(.97); }
 .btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-.open .lock { background: var(--panel); border-color: transparent; width: 100%; }
+.open .lock { background: var(--panel); width: 100%; }
 
 .durations { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .durations .btn { padding: 0; }
 .custom { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; margin-top: 8px; }
 .field {
-  height: 48px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel);
+  height: 48px; border-radius: 14px; border: 1px solid var(--edge); background: var(--panel);
   padding: 0 14px; min-width: 0; width: 100%;
 }
 select.field { padding-right: 8px; width: auto; }
@@ -76,7 +77,7 @@ select.field { padding-right: 8px; width: auto; }
 .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .tag {
   display: inline-flex; align-items: center; gap: 2px; height: 40px; padding: 0 6px 0 14px;
-  border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-weight: 500;
+  border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); font-weight: 500;
 }
 .tag button {
   width: 30px; height: 30px; border-radius: 999px; border: 0; background: none; color: var(--muted);
