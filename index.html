@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Buzzer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2315803d'/%3E%3Cpath d='M11 15v-3a5 5 0 0 1 10 0' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round'/%3E%3Crect x='8' y='15' width='16' height='11' rx='3' fill='white'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #f4f3ef; --panel: #ffffff; --ink: #161715; --muted: #5d605a; --line: #dddcd5; --soft: #ecebe6;
+  --go: #15803d; --go-ink: #ffffff; --go-soft: #e3f3e8; --go-text: #106433; --no: #b42318;
+  --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 8px 24px rgb(0 0 0 / .05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f100f; --panel: #181a18; --ink: #f1f2ee; --muted: #a3a69f; --line: #2c2f2b; --soft: #222521;
+    --go: #34c26b; --go-ink: #04210f; --go-soft: #13301e; --go-text: #6be096; --no: #ff8a7a;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.45 Geist, ui-sans-serif, system-ui, sans-serif; font-feature-settings: "tnum";
+  padding: max(20px, env(safe-area-inset-top)) 16px max(32px, env(safe-area-inset-bottom));
+}
+main { max-width: 560px; margin: 0 auto; display: grid; gap: 28px; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+h1 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; margin: 0; }
+h2 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 12px; }
+.number { color: var(--muted); font-size: 15px; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+svg { display: block; }
+
+.status {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 24px; box-shadow: var(--shadow);
+  padding: 24px; display: grid; gap: 20px; transition: background .25s, border-color .25s;
+}
+.status.open { background: var(--go-soft); border-color: transparent; }
+.status-top { display: flex; align-items: center; gap: 16px; }
+.badge {
+  width: 56px; height: 56px; border-radius: 18px; flex: none; display: grid; place-items: center;
+  background: var(--soft); color: var(--ink); transition: background .25s, color .25s;
+}
+.open .badge { background: var(--go); color: var(--go-ink); }
+.state { font-size: 28px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; }
+.sub { color: var(--muted); font-size: 15px; margin-top: 2px; }
+.open .sub { color: var(--go-text); }
+.countdown { font-size: 56px; font-weight: 600; letter-spacing: -.04em; line-height: 1; color: var(--go-text); }
+.status:not(.open) .countdown, .status:not(.open) .lock { display: none; }
+
+.btn {
+  height: 48px; padding: 0 18px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--panel); font-weight: 500; transition: transform .08s, background .15s;
+}
+.btn:active { transform: scale(.97); }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.open .lock { background: var(--panel); border-color: transparent; width: 100%; }
+
+.durations { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.durations .btn { padding: 0; }
+.custom { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; margin-top: 8px; }
+.field {
+  height: 48px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel);
+  padding: 0 14px; min-width: 0; width: 100%;
+}
+select.field { padding-right: 8px; width: auto; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.tag {
+  display: inline-flex; align-items: center; gap: 2px; height: 40px; padding: 0 6px 0 14px;
+  border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-weight: 500;
+}
+.tag button {
+  width: 30px; height: 30px; border-radius: 999px; border: 0; background: none; color: var(--muted);
+  display: grid; place-items: center;
+}
+.tag button:hover { background: var(--soft); color: var(--ink); }
+.empty { color: var(--muted); font-size: 15px; margin: 0 0 10px; }
+.add { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.hint { color: var(--muted); font-size: 14px; margin: 10px 0 0; }
+
+.history { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 20px; overflow: hidden; }
+.history li { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; padding: 14px 16px; align-items: start; }
+.history li + li { border-top: 1px solid var(--line); }
+.dot { width: 10px; height: 10px; border-radius: 99px; margin-top: 7px; background: var(--muted); }
+.dot.in { background: var(--go); }
+.dot.out { background: var(--no); }
+.what { font-weight: 500; }
+.heard { color: var(--muted); font-size: 15px; overflow-wrap: anywhere; }
+.when { color: var(--muted); font-size: 14px; text-align: right; white-space: nowrap; }
+.error { color: var(--no); font-size: 14px; min-height: 1em; margin: 0; }
+@media (min-width: 520px) { .durations { grid-template-columns: repeat(6, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Buzzer</h1>
+    <span class="number" id="number"></span>
+  </header>
+
+  <section class="status" id="status" aria-live="polite">
+    <div class="status-top">
+      <div class="badge" id="badge"></div>
+      <div>
+        <div class="state" id="state">Loading</div>
+        <div class="sub" id="sub"></div>
+      </div>
+    </div>
+    <div class="countdown" id="countdown"></div>
+    <button class="btn lock" id="lock">Lock now</button>
+  </section>
+
+  <section>
+    <h2>Let everyone in for</h2>
+    <div class="durations" id="durations"></div>
+    <form class="custom" id="custom">
+      <input class="field" id="amount" type="number" inputmode="numeric" min="1" max="168" placeholder="Other" aria-label="Other duration">
+      <select class="field" id="unit" aria-label="Unit"><option value="1">minutes</option><option value="60">hours</option></select>
+      <button class="btn primary">Open</button>
+    </form>
+  </section>
+
+  <section>
+    <h2>Keywords</h2>
+    <div class="tags" id="tags"></div>
+    <form class="add" id="add">
+      <input class="field" id="word" placeholder="Add a keyword" autocomplete="off" autocapitalize="off" aria-label="New keyword">
+      <button class="btn primary">Add</button>
+    </form>
+    <p class="hint">When the door is locked, callers are asked who it is. Saying any of these words opens it.</p>
+  </section>
+
+  <section>
+    <h2>History</h2>
+    <ul class="history" id="history"></ul>
+  </section>
+  <p class="error" id="error"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+const icon = {
+  locked: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>',
+  open: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.7"/></svg>',
+  x: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+}
+const durations = [[5, '5 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour'], [120, '2 hours'], [480, '8 hours']]
+let s = null, skew = 0 // server time minus ours
+
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const day = (t) => {
+  const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0)
+  const diff = Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 864e5)
+  return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+}
+const phone = (n) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(n || ''); return m ? `(${m[1]}) ${m[2]}-${m[3]}` : n || 'Unknown number' }
+const outcomes = {
+  window: ['in', () => 'Opened, door was unlocked'],
+  keyword: ['in', (c) => `Opened, said “${esc(c.keyword)}”`],
+  denied: ['out', () => 'Not let in'],
+  silent: ['out', () => 'Not let in, said nothing'],
+  'hung-up': ['', () => 'Hung up'],
+}
+
+function tick() {
+  if (!s) return
+  const left = s.until - (Date.now() + skew), open = left > 0
+  $('status').classList.toggle('open', open)
+  $('badge').innerHTML = open ? icon.open : icon.locked
+  $('state').textContent = open ? 'Open' : 'Locked'
+  $('sub').textContent = open ? `Every buzz opens the door until ${time(s.until)}` : s.keywords.length ? 'Callers need to say a keyword' : 'Add a keyword, or open the door for a while'
+  if (open) {
+    const sec = Math.ceil(left / 1000), h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, ss = String(sec % 60).padStart(2, '0')
+    $('countdown').textContent = h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+  }
+}
+
+function render(next) {
+  s = next; skew = s.now - Date.now()
+  $('number').textContent = s.number ? phone(s.number) : ''
+  $('tags').innerHTML = s.keywords.map((w) => `<span class="tag">${esc(w)}<button data-word="${esc(w)}" aria-label="Remove ${esc(w)}">${icon.x}</button></span>`).join('') || '<p class="empty">No keywords yet.</p>'
+  $('history').innerHTML = s.calls.map((c) => {
+    const [kind, label] = outcomes[c.outcome] || ['', () => c.outcome]
+    return `<li><span class="dot ${kind}"></span><div><div class="what">${label(c)}</div>${c.heard ? `<div class="heard">“${esc(c.heard)}”</div>` : ''}<div class="heard">${esc(phone(c.caller))}</div></div><div class="when">${time(c.at)}<br>${day(c.at)}</div></li>`
+  }).join('') || '<li><span class="dot"></span><div class="heard">No calls yet. Every buzz will show up here with what the caller said.</div><span></span></li>'
+  tick()
+}
+
+async function api(method, path, body) {
+  try {
+    const r = await fetch(path, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`)
+    $('error').textContent = ''
+    render(await r.json())
+  } catch (e) { $('error').textContent = `Couldn't reach the buzzer: ${e.message}` }
+}
+// Show the new state at once; the server's answer replaces it a moment later.
+const unlock = (minutes) => {
+  if (s) render({ ...s, now: Date.now() + skew, until: minutes ? Date.now() + skew + minutes * 60000 : 0 })
+  api('POST', '/api/unlock', { minutes })
+}
+
+$('durations').innerHTML = durations.map(([m, l]) => `<button class="btn" data-min="${m}">${l}</button>`).join('')
+$('durations').onclick = (e) => { const b = e.target.closest('button'); if (b) unlock(Number(b.dataset.min)) }
+$('lock').onclick = () => unlock(0)
+$('custom').onsubmit = (e) => {
+  e.preventDefault()
+  const n = Number($('amount').value)
+  if (n > 0) { unlock(Math.round(n * Number($('unit').value))); $('amount').value = '' }
+}
+$('add').onsubmit = (e) => {
+  e.preventDefault()
+  const word = $('word').value.trim()
+  if (word) { api('POST', '/api/keywords', { word }); $('word').value = '' }
+}
+$('tags').onclick = (e) => { const b = e.target.closest('button'); if (b) api('DELETE', `/api/keywords?word=${encodeURIComponent(b.dataset.word)}`) }
+
+api('GET', '/api/state')
+setInterval(tick, 1000)
+setInterval(() => document.hidden || api('GET', '/api/state'), 5000)
+document.addEventListener('visibilitychange', () => document.hidden || api('GET', '/api/state'))
+</script>
+</body>
+</html>

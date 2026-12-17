@@ -1,0 +1,74 @@
+import { expect, test } from 'bun:test'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+process.env.TWILIO_AUTH_TOKEN = 'test-token'
+process.env.PUBLIC_URL = 'https://buzzer.test'
+process.env.DATA_DIR = mkdtempSync(`${tmpdir()}/buzzer-`)
+const { db, match, publicApp, sign, uiApp } = await import('./server')
+
+const twilio = (path: string, params: Record<string, string>, sig = sign(`https://buzzer.test${path}`, params)) =>
+  publicApp(new Request(`http://internal:8080${path}`, { method: 'POST', headers: { 'x-twilio-signature': sig }, body: new URLSearchParams(params) }))
+const ui = (method: string, path: string, body?: object) =>
+  uiApp(new Request(`http://internal:8081${path}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) }))
+const call = (sid: string) => db.query<any, [string]>('SELECT * FROM calls WHERE sid = ?1').get(sid)
+
+test("signature matches Twilio's documented example", () => {
+  const params = { CallSid: 'CA1234567890ABCDE', Caller: '+14158675310', Digits: '1234', From: '+14158675310', To: '+18005551212' }
+  expect(sign('https://mycompany.com/myapp.php?foo=1&bar=2', params, '12345')).toBe('GvWf1cFY/Q7PnoempGyD5oXAezc=')
+})
+
+test('the public port serves only signed webhooks', async () => {
+  expect((await twilio('/twilio/voice', { CallSid: 'CA0' }, 'forged')).status).toBe(403)
+  expect((await publicApp(new Request('http://internal:8080/'))).status).toBe(404)
+  expect((await publicApp(new Request('http://internal:8080/api/state'))).status).toBe(404)
+  expect((await publicApp(new Request('http://internal:8080/api/unlock', { method: 'POST', body: '{"minutes":60}' }))).status).toBe(404)
+})
+
+test('keywords match whole words, any case and accent', () => {
+  expect(match("Hi, it's AMAZON delivery", ['alpha', 'amazon'])).toBe('amazon')
+  expect(match('Álpha.', ['alpha'])).toBe('alpha')
+  expect(match('alphabet soup', ['alpha'])).toBeUndefined()
+  expect(match('', ['alpha'])).toBeUndefined()
+})
+
+test('a keyword opens the door, anything else is asked again then refused', async () => {
+  await ui('POST', '/api/keywords', { word: ' Amazon ' })
+  const asked = await (await twilio('/twilio/voice', { CallSid: 'CA1', From: '+16045550100' })).text()
+  expect(asked).toContain('<Gather input="speech"')
+  expect(asked).toContain('hints="amazon"')
+  const opened = await (await twilio('/twilio/speech?try=1', { CallSid: 'CA1', SpeechResult: 'Amazon delivery.' })).text()
+  expect(opened).toContain('<Play digits="ww9ww9"/>')
+  expect(call('CA1')).toMatchObject({ caller: '+16045550100', outcome: 'keyword', keyword: 'amazon', heard: 'Amazon delivery.' })
+
+  await twilio('/twilio/voice', { CallSid: 'CA2' })
+  expect(await (await twilio('/twilio/speech?try=1', { CallSid: 'CA2', SpeechResult: 'pizza' })).text()).toContain('try=2')
+  const refused = await (await twilio('/twilio/speech?try=2', { CallSid: 'CA2', SpeechResult: 'pizza please' })).text()
+  expect(refused).not.toContain('<Play')
+  expect(call('CA2')).toMatchObject({ outcome: 'denied', heard: 'pizza / pizza please' })
+
+  await twilio('/twilio/voice', { CallSid: 'CA3' })
+  await twilio('/twilio/speech?try=1', { CallSid: 'CA3' })
+  await twilio('/twilio/speech?try=2', { CallSid: 'CA3' })
+  expect(call('CA3').outcome).toBe('silent')
+})
+
+test('an unlock window opens every buzz until it is locked', async () => {
+  const s = await (await ui('POST', '/api/unlock', { minutes: 15 })).json()
+  expect(Math.abs(s.until - s.now - 15 * 60_000)).toBeLessThan(1000)
+  expect(await (await twilio('/twilio/voice', { CallSid: 'CA4' })).text()).toContain('<Play digits=')
+  expect(call('CA4').outcome).toBe('window')
+  await ui('POST', '/api/unlock', { minutes: 0 })
+  expect(await (await twilio('/twilio/voice', { CallSid: 'CA5' })).text()).toContain('<Gather')
+  expect((await ui('POST', '/api/unlock', { minutes: -1 })).status).toBe(400)
+})
+
+test('the UI lists keywords and history, and removes keywords', async () => {
+  await ui('POST', '/api/keywords', { word: 'alpha' })
+  let s = await (await ui('GET', '/api/state')).json()
+  expect(s.keywords).toEqual(['alpha', 'amazon'])
+  expect(s.calls[0]).toMatchObject({ outcome: 'hung-up' })
+  s = await (await ui('DELETE', '/api/keywords?word=alpha')).json()
+  expect(s.keywords).toEqual(['amazon'])
+  expect((await uiApp(new Request('http://internal:8081/'))).headers.get('content-type')).toContain('text/html')
+})
