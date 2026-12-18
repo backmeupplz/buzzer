@@ -204,18 +204,34 @@ function render(next) {
   tick()
 }
 
-async function api(method, path, body) {
-  try {
-    const r = await fetch(path, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`)
-    $('error').textContent = ''
-    render(await r.json())
-  } catch (e) { $('error').textContent = `Couldn't reach the buzzer: ${e.message}` }
+async function call(method, path, body) {
+  const r = await fetch(path, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`)
+  $('error').textContent = ''
+  return r.json()
+}
+const fail = (e) => { $('error').textContent = `Couldn't reach the buzzer: ${e.message}` }
+
+// Changes go to the server one at a time, in click order, and only the newest change's answer is drawn, so quick
+// taps never flicker back to an older state. Background refreshes are dropped while a change is on its way.
+let latest = 0, pending = 0, chain = Promise.resolve()
+function change(method, path, body) {
+  const mine = ++latest
+  pending++
+  chain = chain
+    .then(() => call(method, path, body))
+    .then((next) => { if (mine === latest) render(next) }, fail)
+    .finally(() => { if (--pending === 0) refresh() }) // resync, e.g. after a change that failed
+}
+function refresh() {
+  if (pending) return
+  const at = latest
+  call('GET', '/api/state').then((next) => { if (!pending && at === latest) render(next) }, fail)
 }
 // Show the new state at once; the server's answer replaces it a moment later.
 const unlock = (minutes) => {
   if (s) render({ ...s, now: Date.now() + skew, until: minutes ? Date.now() + skew + minutes * 60000 : 0 })
-  api('POST', '/api/unlock', { minutes })
+  change('POST', '/api/unlock', { minutes })
 }
 
 $('durations').innerHTML = durations.map(([m, l]) => `<button class="btn" data-min="${m}">${l}</button>`).join('')
@@ -229,14 +245,14 @@ $('custom').onsubmit = (e) => {
 $('add').onsubmit = (e) => {
   e.preventDefault()
   const word = $('word').value.trim()
-  if (word) { api('POST', '/api/keywords', { word }); $('word').value = '' }
+  if (word) { change('POST', '/api/keywords', { word }); $('word').value = '' }
 }
-$('tags').onclick = (e) => { const b = e.target.closest('button'); if (b) api('DELETE', `/api/keywords?word=${encodeURIComponent(b.dataset.word)}`) }
+$('tags').onclick = (e) => { const b = e.target.closest('button'); if (b) change('DELETE', `/api/keywords?word=${encodeURIComponent(b.dataset.word)}`) }
 
-api('GET', '/api/state')
+refresh()
 setInterval(tick, 1000)
-setInterval(() => document.hidden || api('GET', '/api/state'), 5000)
-document.addEventListener('visibilitychange', () => document.hidden || api('GET', '/api/state'))
+setInterval(() => document.hidden || refresh(), 5000)
+document.addEventListener('visibilitychange', () => document.hidden || refresh())
 </script>
 </body>
 </html>
