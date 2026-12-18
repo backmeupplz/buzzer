@@ -176,7 +176,8 @@ const outcomes = {
   keyword: ['in', (c) => `Opened, said “${esc(c.keyword)}”`],
   denied: ['out', () => 'Not let in'],
   silent: ['out', () => 'Not let in, said nothing'],
-  'hung-up': ['', () => 'Hung up'],
+  // A call stays "asking" until the caller answers; a minute on, they hung up before answering.
+  asking: ['', (c) => (Date.now() + skew - c.at < 60000 ? 'Answering the call…' : 'Hung up')],
 }
 
 function tick() {

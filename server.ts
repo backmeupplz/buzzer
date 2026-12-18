@@ -21,7 +21,8 @@ db.exec(`
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS keywords (word TEXT PRIMARY KEY);
--- outcome: window (opened, unlock window), keyword (opened, said a keyword), denied, silent, hung-up
+-- outcome: window (opened, unlock window), keyword (opened, said a keyword), denied, silent,
+-- asking (still talking, or hung up before answering: the UI tells them apart by age)
 CREATE TABLE IF NOT EXISTS calls (sid TEXT PRIMARY KEY, at INTEGER NOT NULL, caller TEXT NOT NULL DEFAULT '',
   outcome TEXT NOT NULL, heard TEXT NOT NULL DEFAULT '', keyword TEXT);
 `)
@@ -48,7 +49,33 @@ const valid = (sig: string, url: string, params: Record<string, string>) => {
 const xml = (s: string) => s.replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const twiml = (body: string) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`, { headers: { 'content-type': 'text/xml' } })
 const say = (text: string) => `<Say voice="${xml(VOICE)}" language="${xml(LANGUAGE)}">${xml(text)}</Say>`
-const open = `<Play digits="${xml(OPEN_DIGITS)}"/><Pause length="1"/><Hangup/>`
+// The tones go out twice: as telephone-event digits (what intercoms detect best), then as plain audio of the same
+// tones, which the caller can actually hear (phones rarely play received digits aloud) and which is a second chance.
+const open = `<Play digits="${xml(OPEN_DIGITS)}"/><Play>${xml(PUBLIC_URL)}/tones.wav</Play><Pause length="1"/><Hangup/>`
+
+// OPEN_DIGITS as audio: 16-bit 8 kHz mono WAV, each digit a 250 ms DTMF tone, each "w" half a second of silence.
+const DTMF: Record<string, [number, number]> = {
+  1: [697, 1209], 2: [697, 1336], 3: [697, 1477], 4: [770, 1209], 5: [770, 1336], 6: [770, 1477],
+  7: [852, 1209], 8: [852, 1336], 9: [852, 1477], '*': [941, 1209], 0: [941, 1336], '#': [941, 1477],
+}
+export const tones = (digits: string) => {
+  const rate = 8000, samples: number[] = []
+  for (const d of digits.toLowerCase()) {
+    if (d === 'w') samples.push(...new Array(rate / 2).fill(0))
+    const f = DTMF[d]
+    if (!f) continue
+    for (let i = 0; i < rate / 4; i++) samples.push(Math.round(12000 * (Math.sin((2 * Math.PI * f[0] * i) / rate) + Math.sin((2 * Math.PI * f[1] * i) / rate))))
+    samples.push(...new Array(rate / 20).fill(0))
+  }
+  const b = Buffer.alloc(44 + samples.length * 2)
+  b.write('RIFF', 0); b.writeUInt32LE(36 + samples.length * 2, 4); b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24)
+  b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34)
+  b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40)
+  samples.forEach((s, i) => b.writeInt16LE(s, 44 + i * 2))
+  return b
+}
+const wav = tones(OPEN_DIGITS)
 const ask = (n: number) =>
   `<Gather input="speech" action="${xml(`${PUBLIC_URL}/twilio/speech?try=${n}`)}" method="POST" actionOnEmptyResult="true" speechTimeout="auto" timeout="6" language="${xml(LANGUAGE)}" hints="${xml(keywords().join(', '))}">${say(n === 1 ? GREETING : "Sorry, I didn't catch that. Who is it?")}</Gather>`
 
@@ -56,7 +83,7 @@ export const voice = (path: string, n: number, p: Record<string, string>) => {
   const sid = p.CallSid ?? ''
   if (path === '/twilio/voice') {
     const unlocked = Date.now() < until()
-    db.query('INSERT OR IGNORE INTO calls (sid, at, caller, outcome) VALUES (?1, ?2, ?3, ?4)').run(sid, Date.now(), p.From ?? '', unlocked ? 'window' : 'hung-up')
+    db.query('INSERT OR IGNORE INTO calls (sid, at, caller, outcome) VALUES (?1, ?2, ?3, ?4)').run(sid, Date.now(), p.From ?? '', unlocked ? 'window' : 'asking')
     return twiml(unlocked ? open : ask(1))
   }
   if (path === '/twilio/speech') {
@@ -75,6 +102,7 @@ export const voice = (path: string, n: number, p: Record<string, string>) => {
 export const publicApp = async (req: Request) => {
   const url = new URL(req.url)
   if (url.pathname === '/health') return new Response('ok')
+  if (url.pathname === '/tones.wav') return new Response(wav, { headers: { 'content-type': 'audio/wav' } }) // Twilio fetches it unsigned
   if (req.method !== 'POST' || !url.pathname.startsWith('/twilio/')) return new Response('Not found', { status: 404 })
   const params = Object.fromEntries(new URLSearchParams(await req.text()))
   if (!valid(req.headers.get('x-twilio-signature') ?? '', PUBLIC_URL + url.pathname + url.search, params)) return new Response('Forbidden', { status: 403 })
