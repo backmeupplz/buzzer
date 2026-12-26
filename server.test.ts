@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 process.env.TWILIO_AUTH_TOKEN = 'test-token'
 process.env.PUBLIC_URL = 'https://buzzer.test'
 process.env.DATA_DIR = mkdtempSync(`${tmpdir()}/buzzer-`)
-const { db, match, publicApp, sign, tones, uiApp } = await import('./server')
+process.env.ELEVENLABS_API_KEY = 'test-key'
+const { amplify, db, match, publicApp, sign, stream, tones, uiApp } = await import('./server')
 
 const twilio = (path: string, params: Record<string, string>, sig = sign(`https://buzzer.test${path}`, params)) =>
-  publicApp(new Request(`http://internal:8080${path}`, { method: 'POST', headers: { 'x-twilio-signature': sig }, body: new URLSearchParams(params) }))
+  publicApp(new Request(`http://internal:8080${path}`, { method: 'POST', headers: { 'x-twilio-signature': sig }, body: new URLSearchParams(params) })) as Promise<Response>
 const ui = (method: string, path: string, body?: object) =>
   uiApp(new Request(`http://internal:8081${path}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) }))
 const call = (sid: string) => db.query<any, [string]>('SELECT * FROM calls WHERE sid = ?1').get(sid)
@@ -80,4 +81,30 @@ test('the UI lists keywords and history, and removes keywords', async () => {
   s = await (await ui('DELETE', '/api/keywords?word=zebra')).json()
   expect(s.keywords).toEqual(['parcel'])
   expect((await uiApp(new Request('http://internal:8081/'))).headers.get('content-type')).toContain('text/html')
+})
+
+test('when Twilio hears nothing, the amplified stream is transcribed and can open the door', async () => {
+  await ui('POST', '/api/keywords', { word: 'tango' })
+  const quiet = Buffer.alloc(1600, 0xf0) // a level of 120 of 32767
+  const loud = amplify(quiet)
+  expect(loud.readInt16LE(44)).toBe(120 * 40)
+  expect(amplify(Buffer.alloc(1600, 0x80)).readInt16LE(44)).toBe(24000) // already loud: never clips
+
+  expect((await publicApp(new Request('http://internal:8080/twilio/stream', { headers: { 'x-twilio-signature': 'forged' } })))!.status).toBe(403)
+  expect(await (await twilio('/twilio/voice', { CallSid: 'CA6' })).text()).toContain('<Start><Stream url="wss://buzzer.test/twilio/stream"/></Start><Gather')
+  const ws = { data: { sid: '' } }
+  stream.message(ws, JSON.stringify({ event: 'start', start: { callSid: 'CA6' } }))
+  stream.message(ws, JSON.stringify({ event: 'media', media: { payload: quiet.toString('base64') } }))
+  const realFetch = globalThis.fetch
+  let sent: FormData | undefined
+  globalThis.fetch = (async (_: string, init: RequestInit) => ((sent = init.body as FormData), Response.json({ text: 'Tango.' }))) as any
+  try {
+    expect(await (await twilio('/twilio/speech?try=1', { CallSid: 'CA6' })).text()).toContain('<Play digits=')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  expect(sent!.getAll('keyterms')).toContain('tango')
+  expect(call('CA6')).toMatchObject({ outcome: 'keyword', keyword: 'tango', heard: 'Tango.' })
+  stream.close(ws)
+  expect(db.query<any, []>("SELECT length(ulaw) AS n FROM audio WHERE sid = 'CA6'").get().n).toBe(1600)
 })

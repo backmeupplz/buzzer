@@ -15,6 +15,10 @@ const GREETING = env.GREETING ?? 'Hello! Who is it?'
 const VOICE = env.VOICE ?? 'Polly.Joanna'
 const LANGUAGE = env.LANGUAGE ?? 'en-US'
 const TRIES = Number(env.TRIES ?? 2) // how many times a caller may answer before we hang up
+// Second opinion for callers Twilio can't hear: the call's audio, amplified, goes to ElevenLabs. Empty key = off.
+const STT_KEY = env.ELEVENLABS_API_KEY ?? ''
+const MAX_GAIN = Number(env.MAX_GAIN ?? 40) // how far quiet audio is turned up (40 = +32 dB)
+const KEEP_AUDIO = 10 // raw recordings kept, newest calls first, for tuning to the real intercom
 
 export const db = new Database(`${env.DATA_DIR ?? '.'}/buzzer.db`, { create: true, strict: true })
 db.exec(`
@@ -25,6 +29,7 @@ CREATE TABLE IF NOT EXISTS keywords (word TEXT PRIMARY KEY);
 -- asking (still talking, or hung up before answering: the UI tells them apart by age)
 CREATE TABLE IF NOT EXISTS calls (sid TEXT PRIMARY KEY, at INTEGER NOT NULL, caller TEXT NOT NULL DEFAULT '',
   outcome TEXT NOT NULL, heard TEXT NOT NULL DEFAULT '', keyword TEXT);
+CREATE TABLE IF NOT EXISTS audio (sid TEXT PRIMARY KEY, ulaw BLOB NOT NULL); -- 8 kHz mu-law, what the caller's side sent
 `)
 
 const until = () => Number(db.query<{ value: string }, []>("SELECT value FROM settings WHERE key = 'until'").get()?.value ?? 0)
@@ -67,27 +72,90 @@ export const tones = (digits: string) => {
     for (let i = 0; i < rate / 4; i++) samples.push(Math.round(12000 * (Math.sin((2 * Math.PI * f[0] * i) / rate) + Math.sin((2 * Math.PI * f[1] * i) / rate))))
     samples.push(...new Array(rate / 20).fill(0))
   }
-  const b = Buffer.alloc(44 + samples.length * 2)
+  return toWav(samples)
+}
+// 16-bit 8 kHz mono WAV.
+const toWav = (samples: ArrayLike<number>) => {
+  const rate = 8000, b = Buffer.alloc(44 + samples.length * 2)
   b.write('RIFF', 0); b.writeUInt32LE(36 + samples.length * 2, 4); b.write('WAVEfmt ', 8)
   b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24)
   b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34)
   b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40)
-  samples.forEach((s, i) => b.writeInt16LE(s, 44 + i * 2))
+  for (let i = 0; i < samples.length; i++) b.writeInt16LE(samples[i]!, 44 + i * 2)
   return b
 }
 const wav = tones(OPEN_DIGITS)
+
+// Mu-law phone audio to an evenly loud WAV. The gain follows the level (0.4 s decay), so a loud echo of our own
+// greeting doesn't leave the quiet answer after it quiet.
+export const amplify = (ulaw: Uint8Array) => {
+  let level = 0
+  return toWav(Array.from(ulaw, (byte) => {
+    const u = ~byte & 0xff, mag = ((((u & 15) << 3) + 0x84) << ((u >> 4) & 7)) - 0x84
+    level = Math.max(mag, level * 0.9997)
+    return Math.round((u & 0x80 ? -mag : mag) * Math.min(MAX_GAIN, 24000 / Math.max(level, 1)))
+  }))
+}
+
+// Twilio streams the caller's side of each asked call here while its own <Gather> listens. "from" is where the
+// current try starts.
+const live = new Map<string, { chunks: Buffer[]; from: number }>()
+const listen = async (sid: string) => {
+  const call = live.get(sid)
+  if (!STT_KEY || !call) return ''
+  const ulaw = Buffer.concat(call.chunks.slice(call.from))
+  call.from = call.chunks.length
+  if (ulaw.length < 800) return '' // the API refuses under 100 ms
+  const form = new FormData()
+  form.set('model_id', 'scribe_v2')
+  form.set('language_code', LANGUAGE.split('-')[0]!)
+  form.set('tag_audio_events', 'false')
+  for (const w of keywords()) if (w.length <= 50 && w.split(' ').length <= 5) form.append('keyterms', w) // API limits
+  form.set('file', new Blob([amplify(ulaw)]), 'call.wav')
+  try {
+    // Twilio gives a webhook 15 s, and someone is waiting at the door.
+    const r = await fetch('https://api.elevenlabs.io/v1/speech-to-text', { method: 'POST', headers: { 'xi-api-key': STT_KEY }, body: form, signal: AbortSignal.timeout(5000) })
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`)
+    return String(((await r.json()) as { text?: string }).text ?? '').trim()
+  } catch (e) {
+    console.error('speech-to-text failed:', e)
+    return ''
+  }
+}
+
+type Socket = { data: { sid: string } }
+export const stream = {
+  message(ws: Socket, message: string | Buffer) {
+    const e = JSON.parse(String(message))
+    if (e.event === 'start') live.set((ws.data.sid = e.start.callSid), { chunks: [], from: 0 })
+    const chunks = live.get(ws.data.sid)?.chunks
+    if (e.event === 'media' && chunks && chunks.length < 6000) chunks.push(Buffer.from(e.media.payload, 'base64')) // 20 ms each: 2 minutes
+  },
+  close(ws: Socket) {
+    const call = live.get(ws.data.sid)
+    if (!call) return
+    live.delete(ws.data.sid)
+    db.query('INSERT OR REPLACE INTO audio (sid, ulaw) VALUES (?1, ?2)').run(ws.data.sid, Buffer.concat(call.chunks))
+    db.query('DELETE FROM audio WHERE sid NOT IN (SELECT a.sid FROM audio a JOIN calls c ON c.sid = a.sid ORDER BY c.at DESC LIMIT ?1)').run(KEEP_AUDIO)
+  },
+}
+const STREAM_URL = `${PUBLIC_URL.replace(/^http/, 'ws')}/twilio/stream`
 const ask = (n: number) =>
   `<Gather input="speech" action="${xml(`${PUBLIC_URL}/twilio/speech?try=${n}`)}" method="POST" actionOnEmptyResult="true" speechTimeout="auto" timeout="6" language="${xml(LANGUAGE)}" hints="${xml(keywords().join(', '))}">${say(n === 1 ? GREETING : "Sorry, I didn't catch that. Who is it?")}</Gather>`
 
-export const voice = (path: string, n: number, p: Record<string, string>) => {
+export const voice = async (path: string, n: number, p: Record<string, string>) => {
   const sid = p.CallSid ?? ''
   if (path === '/twilio/voice') {
     const unlocked = Date.now() < until()
     db.query('INSERT OR IGNORE INTO calls (sid, at, caller, outcome) VALUES (?1, ?2, ?3, ?4)').run(sid, Date.now(), p.From ?? '', unlocked ? 'window' : 'asking')
-    return twiml(unlocked ? open : ask(1))
+    return twiml(unlocked ? open : `<Start><Stream url="${xml(STREAM_URL)}"/></Start>${ask(1)}`)
   }
   if (path === '/twilio/speech') {
-    const heard = (p.SpeechResult ?? '').trim()
+    let heard = (p.SpeechResult ?? '').trim()
+    if (!match(heard, keywords())) {
+      const again = await listen(sid)
+      if (norm(again) !== norm(heard)) heard = [heard, again].filter(Boolean).join(' / ')
+    }
     if (heard) db.query("UPDATE calls SET heard = CASE heard WHEN '' THEN ?2 ELSE heard || ' / ' || ?2 END WHERE sid = ?1").run(sid, heard)
     const word = match(heard, keywords())
     if (word) return outcome(sid, 'keyword', word), twiml(open)
@@ -99,10 +167,14 @@ export const voice = (path: string, n: number, p: Record<string, string>) => {
   return new Response('Not found', { status: 404 })
 }
 
-export const publicApp = async (req: Request) => {
+export const publicApp = async (req: Request, server?: Bun.Server<Socket['data']>) => {
   const url = new URL(req.url)
   if (url.pathname === '/health') return new Response('ok')
   if (url.pathname === '/tones.wav') return new Response(wav, { headers: { 'content-type': 'audio/wav' } }) // Twilio fetches it unsigned
+  if (url.pathname === '/twilio/stream') {
+    if (!valid(req.headers.get('x-twilio-signature') ?? '', STREAM_URL, {})) return new Response('Forbidden', { status: 403 })
+    return server?.upgrade(req, { data: { sid: '' } }) ? undefined : new Response('Expected a WebSocket', { status: 426 })
+  }
   if (req.method !== 'POST' || !url.pathname.startsWith('/twilio/')) return new Response('Not found', { status: 404 })
   const params = Object.fromEntries(new URLSearchParams(await req.text()))
   if (!valid(req.headers.get('x-twilio-signature') ?? '', PUBLIC_URL + url.pathname + url.search, params)) return new Response('Forbidden', { status: 403 })
@@ -147,7 +219,7 @@ export const uiApp = async (req: Request) => {
 
 if (import.meta.main) {
   if (!TOKEN) console.warn('TWILIO_AUTH_TOKEN is not set: every Twilio webhook will be refused')
-  Bun.serve({ port: Number(env.PUBLIC_PORT ?? 8080), fetch: publicApp })
+  Bun.serve({ port: Number(env.PUBLIC_PORT ?? 8080), fetch: publicApp, websocket: stream })
   Bun.serve({ port: Number(env.UI_PORT ?? 8081), fetch: uiApp })
   console.log('buzzer: public webhooks on', env.PUBLIC_PORT ?? 8080, '| tailnet UI on', env.UI_PORT ?? 8081)
 }
